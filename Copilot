@@ -1,17 +1,15 @@
-Find the QA processorCredentialIdentifier (Fusebox credential UUID) used for
-EDI / hedgehog v1 sale or auth testing, location 2552 or 2550. Search
-Confluence pages, Jira tickets (RD-11936, RD-12444, RD-11678) and QA test
-data pages for "processorCredentialIdentifier", "Fusebox credential",
-"credential UUID". Show the page/ticket and the exact value.
+Hi Nirmal, the processorCredentialIdentifier must be a real QA Fusebox credential UUID. The Bruno v1 requests use a placeholder, so hedgehog gets a 404 from the Payment Service and returns 502.
+
+Confluence ("TXN Find Response") lists 019e21e8-7a44-716a-9c6b-cb779c970ce8 for card Sale/Auth at 2550/2552. You can verify it with TXN → Transactions Service → Credentials → Single identifier (put the UUID in the URL). A 200 with processor fusebox means it's good. If you get a 404, run a Fusebox card auth for location 2552 through the TXN collection and use transactions[0].processor.processorCredentialIdentifier from the response.
 
 
+Hi Nirmal, Rufina, for v1 Sale/Auth testing (RD-11936 and RD-12444), please use:
 
-Read-only. In salucro.go and the bruno repo:
-1. In paymentHttpClient.go (payments.credentials call, ~line 105), which
-   Payment Service endpoint does hedgehog call with
-   processorCredentialIdentifier, and what does it return?
-2. Is there a Payment Service API (or a Bruno request under TXN) that LISTS
-   processor credentials for a location, so QA can get a valid UUID for 2552?
-3. Search bruno environments/requests and docs for any real (non-placeholder)
-   processorCredentialIdentifier for QA. List values and files.
-Don't change anything.
+• processorCredentialIdentifier: 019e21e8-7a44-716a-9c6b-cb779c970ce8 (QA Fusebox card credential for root 2550; it also covers location 2552)
+• transactionIdentifier: the fresh ID from the TXN Auth (or Sale) Start response
+• locationId: 2552, workstation el-ws-03 (connected)
+• IIAS amount must not exceed the total amount
+
+The value currently in the Bruno collection (019c728c-…) is a placeholder, which caused the 502. Expected result: 202 Accepted. Please don't save these values to the collection.
+
+Source: Confluence "TXN Find Response". If it ever goes stale, the current value appears under processor.processorCredentialIdentifier in a TXN Find response for a recent successful card transaction
