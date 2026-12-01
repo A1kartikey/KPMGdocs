@@ -1,27 +1,17 @@
-Copilot checked the Payment Service code itself, so this is more reliable than both my earlier guesses and Rovo's. Two corrections first.
+Find the QA processorCredentialIdentifier (Fusebox credential UUID) used for
+EDI / hedgehog v1 sale or auth testing, location 2552 or 2550. Search
+Confluence pages, Jira tickets (RD-11936, RD-12444, RD-11678) and QA test
+data pages for "processorCredentialIdentifier", "Fusebox credential",
+"credential UUID". Show the page/ticket and the exact value.
 
-## What we now know
 
-1. **Start never contacts the card reader, so `workstationKey` in Start doesn't matter.** I was wrong to blame `rico-elavon`.
-2. **Start looks up the first line item's location as both tenant and location:**
-   - **Original sample**: `primaryLocationId 2550`, items 2550 and 2551. Looks up 2550/2550, which is valid because 2550 is the root. ✅
-   - **With 2552 as the first item**: looks up 2552/2552, which fails, so you get the generic 500. ❌ That's the change I suggested, so it was mine.
-3. **`processorCredentialIdentifier` does NOT come from the Start response** (Rovo was wrong). The real UUID has to come from **Dan or the Payment Service credentials data**.
 
-## What to do
-
-1. **Revert the Start request to the original Bruno sample.** In Bruno, discard the unsaved body edits (or `git restore` the file) and send it **unchanged**. It should return 202 with a `transactionIdentifier`.
-2. **Confirm** with **PISTL → HC Provider → location/lookup** for 2550/2550 (should work) and 2552/2552 (should fail).
-3. **If Rufina's unchanged request still returns 500:** her screenshot did start with 2550, so check the other differences: the **"QA 5"** environment, an expired token, or other unsaved edits. Then check the Payment Service logs for that timestamp.
-4. **Ask Dan for the credential UUID.** Without it, the v1 request can't succeed.
-5. **Click Keep** on Copilot's `RD-11936-QA.md` update.
-
-## Message to Rufina
-
-> Hi Rufina, correction from my side, after checking the Payment Service code: Start doesn't contact the device, so `workstationKey` doesn't matter there, and the first item's `locationId` must be **2550** (the root), which your request already had. Please discard any edits and send the **unchanged** Bruno Start sample, and check that the environment is the right QA one, not "QA 5". If it still returns 500, send me the time and I'll check the logs.
-
-## Message to Dan
-
-> Hi Dan, two questions for RD-11936 QA testing:
-> 1. What's the Fusebox card-device `processorCredentialIdentifier` UUID for 2550/2552 in QA? It's needed in the v1 request.
-> 2. Start returns 500 when the first item's location is 2552, because the Payment Service's location lookup uses it as the tenant. Is the unchanged sample (`primaryLocationId 2550`) the expected setup?
+Read-only. In salucro.go and the bruno repo:
+1. In paymentHttpClient.go (payments.credentials call, ~line 105), which
+   Payment Service endpoint does hedgehog call with
+   processorCredentialIdentifier, and what does it return?
+2. Is there a Payment Service API (or a Bruno request under TXN) that LISTS
+   processor credentials for a location, so QA can get a valid UUID for 2552?
+3. Search bruno environments/requests and docs for any real (non-placeholder)
+   processorCredentialIdentifier for QA. List values and files.
+Don't change anything.
