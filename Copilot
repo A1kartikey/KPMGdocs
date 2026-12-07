@@ -1,15 +1,39 @@
-Hi Nirmal, the processorCredentialIdentifier must be a real QA Fusebox credential UUID. The Bruno v1 requests use a placeholder, so hedgehog gets a 404 from the Payment Service and returns 502.
+Summary
+When a customer cancels a card transaction on the device, the Payment Service crashes while recording the result and returns HTTP 500 instead of a decline (HTTP 402). Hedgehog therefore records the transaction as a system error (payment_error) instead of a decline, and the cancel is counted as an error in Datadog.
 
-Confluence ("TXN Find Response") lists 019e21e8-7a44-716a-9c6b-cb779c970ce8 for card Sale/Auth at 2550/2552. You can verify it with TXN → Transactions Service → Credentials → Single identifier (put the UUID in the URL). A 200 with processor fusebox means it's good. If you get a 404, run a Fusebox card auth for location 2552 through the TXN collection and use transactions[0].processor.processorCredentialIdentifier from the response.
+Steps to reproduce (QA)
+1. Connect sdcMock as workstation el-ws-03 (.\sdcMock.exe -config multi-elavon.yaml, QA Badger).
+2. Bruno: TXN → Transactions Service → Pay → Card device → Auth → … → Start, amount 3350. Copy the transactionIdentifier.
+3. Bruno: PD → Hedgehog → v1 → Transactions → Auth with that transactionIdentifier, amount 3350, workstationKey el-ws-03, locationId 2552, processorCredentialIdentifier 019c728c-12dd-70be-8478-346675513f7b.
+4. sdcMock replies with the user-cancel template (fusebox-auth-3350.tmpl: "SLR CANCEL KEY PRESSED").
+5. Hedgehog sends the result to the Payment Service: PATCH /api/ts/v1/pay/card/device.
 
+Actual result
+- The PATCH returns HTTP 500.
+- Payment Service log:
+  TypeError: setEntryModeByEmvCode(): Argument #1 ($emvCode) must be of type string, null given
+  at CardProcessor.php:1760 (called from CardDeviceProcessor.auth)
+- Hedgehog records edi_payment.payment_error (reason:integration_error, error_code:http_5xx).
 
-Hi Nirmal, Rufina, for v1 Sale/Auth testing (RD-11936 and RD-12444), please use:
+Expected result
+- A user cancel has no EMV code, so the Payment Service should handle a null EMV code and record the transaction as declined/cancelled.
+- The PATCH should return HTTP 402 (as for other non-approved results), so hedgehog records edi_payment.payment_decline.
 
-• processorCredentialIdentifier: 019e21e8-7a44-716a-9c6b-cb779c970ce8 (QA Fusebox card credential for root 2550; it also covers location 2552)
-• transactionIdentifier: the fresh ID from the TXN Auth (or Sale) Start response
-• locationId: 2552, workstation el-ws-03 (connected)
-• IIAS amount must not exceed the total amount
+Likely cause
+setEntryModeByEmvCode() is typed to accept a string, but the cancel response from the device has no EMV code (null). The cancel path isn't guarded before this call.
 
-The value currently in the Bruno collection (019c728c-…) is a placeholder, which caused the 502. Expected result: 202 Accepted. Please don't save these values to the collection.
+Suggested fix
+Make the EMV code nullable (or skip setting the entry mode when it's null) in CardProcessor.php around line 1760, and return the standard decline response (402) for a device cancel. Add a unit test for a device response without an EMV code.
 
-Source: Confluence "TXN Find Response". If it ever goes stale, the current value appears under processor.processorCredentialIdentifier in a TXN Find response for a recent successful card transaction
+Impact
+- Every customer cancel on a card device fails with a 500 in the Payment Service.
+- Datadog counts cancels as errors, inflating Error % and possibly triggering error alerts.
+- Blocks verification of the "user cancel" scenario in RD-11936.
+
+Evidence
+- QA occurrences: <date/time IST of Rufina's 3350 test, plus the earlier ones Bits found on 4 Dec>
+- transactionIdentifier: <from Rufina's test>
+- Datadog log link: <paste>
+
+Notes
+No hedgehog change is needed. Hedgehog maps 402 to decline and 5xx to error by design (RD-11936). Once the Payment Service returns 402, the cancel will show as payment_decline automatically.
