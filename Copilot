@@ -1,39 +1,29 @@
+Hi Rufina, thanks for the thorough testing. I've looked into the three rows marked as Fail. In short, the RD-11936 metrics behaved correctly in all three cases: one result is caused by a defect in the Payment Service, one by the test data, and one by a limitation of the sdcMock test setup. Details and justification for each are below.
+
+1) User cancel (amount 3350) – recorded as payment_error instead of payment_decline
+
+This scenario simulates a customer pressing Cancel on the card terminal. When sdcMock receives a transaction for 3350, it replies as if the customer cancelled ("SLR CANCEL KEY PRESSED"). Hedgehog then reports this result to the Payment Service through PATCH /pay/card/device, and the Payment Service is responsible for recording the outcome and telling hedgehog whether the transaction was declined. In this case, the Payment Service crashed while processing the cancel. A cancelled card transaction has no EMV (chip) code, but the Payment Service code expects one and fails with "TypeError: setEntryModeByEmvCode(): $emvCode must be string, null given" (CardProcessor.php:1760). Because of the crash, it returned HTTP 500 instead of a decline.
+
+Hedgehog decides the outcome only from the Payment Service's answer: HTTP 402 means the payment was declined, and any 5xx response means something went wrong, so it is counted as payment_error (reason:integration_error, error_code:http_5xx). Since hedgehog received a 500, recording payment_error was the correct behaviour under the RD-11936 rules. The wrong result comes from the Payment Service, not from the metrics code. Once the Payment Service handles a missing EMV code and returns 402 for a cancel, this scenario will show as payment_decline automatically, with no change needed in hedgehog. I've raised the Payment Service defect separately (<link>). Please mark this row as "Blocked – Payment Service defect" rather than Fail.
+
+2) Downstream credential lookup failure – 400 Bad Request instead of 502 Bad Gateway
+
+This scenario checks what happens when hedgehog cannot find the processor credentials for a payment. To trigger it, the request needs a credential ID that is correctly formatted but doesn't exist in QA. Hedgehog then asks the Payment Service for that credential, receives "not found", and returns 502 Bad Gateway ("a downstream service error occurred") without recording any payment metrics.
+
+In this test, the credential ID was edited by hand (119c728c-12ed-70bf-…), and hedgehog's input validation rejected it as "not a valid UUID". Hedgehog checks the request format first, before it contacts any other service, so the request stopped at that first check and returned 400. The credential lookup was never reached, which means the 502 path wasn't actually exercised. The 400 itself is correct behaviour, and it is exactly what the separate 400 test (invalid body) expects, which also passed. To test the 502 case, please rerun the same request with processorCredentialIdentifier = 019e21e8-7a44-716a-9c6b-cb779c970ce8, copied without any changes. This is a valid UUID that doesn't exist in QA, so hedgehog should return 502, and no payment_* metric should change. Please mark this row as "Rerun – test data" rather than Fail.
+
+3) Checkscan – 409 Conflict (code 3013, "No devices detected on workstation")
+
+This scenario tests a check-scan payment, which needs a check-scanner device attached to the workstation. Before accepting the request, hedgehog asks Badger which devices are connected to the workstation and looks for a suitable one. Our test workstation el-ws-03 is simulated by sdcMock (multi-elavon.yaml), and it is configured with only a Lane3000 card reader. There is no check scanner on it.
+
+Because no suitable device was found, hedgehog correctly rejected the request with 409 / code 3013 before accepting it, and as designed, no payment metrics were recorded. This is the expected result for this setup, and the test matrix noted it in advance ("409 code 3013 if no scanner"). It doesn't indicate a problem with the code. It means the current sdcMock setup can't run a check-scan test. To test it properly, we would need a workstation configured with a check-scanner (RDM) device. I'll check with Dan whether such a workstation is available in QA. Please mark this row as "Not testable with current sdcMock setup" rather than Fail.
+
+Additional notes
+In the expected-metric queries, please use {application:pogs_edi} instead of {source:v1_api}. The source tag was removed in a later ticket (RD-12344), so queries that filter on it return no data even when the metrics are working.
+
+For Auth 4501 (decline) and 1001 (SLR error), could you confirm which column went +1: Decline, Success or Error? If 4501 showed Success, the decline path wasn't actually exercised, because sdcMock has no decline template for an Auth of 4501. I'll record that as a test-data gap.
+
 Summary
-When a customer cancels a card transaction on the device, the Payment Service crashes while recording the result and returns HTTP 500 instead of a decline (HTTP 402). Hedgehog therefore records the transaction as a system error (payment_error) instead of a decline, and the cancel is counted as an error in Datadog.
-
-Steps to reproduce (QA)
-1. Connect sdcMock as workstation el-ws-03 (.\sdcMock.exe -config multi-elavon.yaml, QA Badger).
-2. Bruno: TXN → Transactions Service → Pay → Card device → Auth → … → Start, amount 3350. Copy the transactionIdentifier.
-3. Bruno: PD → Hedgehog → v1 → Transactions → Auth with that transactionIdentifier, amount 3350, workstationKey el-ws-03, locationId 2552, processorCredentialIdentifier 019c728c-12dd-70be-8478-346675513f7b.
-4. sdcMock replies with the user-cancel template (fusebox-auth-3350.tmpl: "SLR CANCEL KEY PRESSED").
-5. Hedgehog sends the result to the Payment Service: PATCH /api/ts/v1/pay/card/device.
-
-Actual result
-- The PATCH returns HTTP 500.
-- Payment Service log:
-  TypeError: setEntryModeByEmvCode(): Argument #1 ($emvCode) must be of type string, null given
-  at CardProcessor.php:1760 (called from CardDeviceProcessor.auth)
-- Hedgehog records edi_payment.payment_error (reason:integration_error, error_code:http_5xx).
-
-Expected result
-- A user cancel has no EMV code, so the Payment Service should handle a null EMV code and record the transaction as declined/cancelled.
-- The PATCH should return HTTP 402 (as for other non-approved results), so hedgehog records edi_payment.payment_decline.
-
-Likely cause
-setEntryModeByEmvCode() is typed to accept a string, but the cancel response from the device has no EMV code (null). The cancel path isn't guarded before this call.
-
-Suggested fix
-Make the EMV code nullable (or skip setting the entry mode when it's null) in CardProcessor.php around line 1760, and return the standard decline response (402) for a device cancel. Add a unit test for a device response without an EMV code.
-
-Impact
-- Every customer cancel on a card device fails with a 500 in the Payment Service.
-- Datadog counts cancels as errors, inflating Error % and possibly triggering error alerts.
-- Blocks verification of the "user cancel" scenario in RD-11936.
-
-Evidence
-- QA occurrences: <date/time IST of Rufina's 3350 test, plus the earlier ones Bits found on 4 Dec>
-- transactionIdentifier: <from Rufina's test>
-- Datadog log link: <paste>
-
-Notes
-No hedgehog change is needed. Hedgehog maps 402 to decline and 5xx to error by design (RD-11936). Once the Payment Service returns 402, the cancel will show as payment_decline automatically.
+Verified: approved payment, timeout (init + timeout reversal + error), tokenize, SLR error, and the 400 / 401 / 409 rejection cases (no payment metrics, as expected).
+Pending: 502 rerun with the correct test credential; confirmation of the 4501 result.
+Not RD-11936 defects: user cancel (Payment Service defect, raised separately) and checkscan (no check scanner in the sdcMock setup).
